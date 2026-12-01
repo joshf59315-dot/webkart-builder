@@ -27,6 +27,9 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
+import androidx.browser.customtabs.CustomTabsIntent;
+import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -34,6 +37,7 @@ import java.util.List;
 public class MainActivity extends Activity {
     private static final String START_URL = __URL__;
     private static final String APP_NAME = __APP_NAME__;
+    private static final String OAUTH_SCHEME = "__OAUTH_SCHEME__";
     private static final String PRIMARY = "__PRIMARY__";
     private static final String SPLASH_BG = "__SPLASH_BG__";
     private static final String LOADER = "__LOADER__";
@@ -51,6 +55,9 @@ public class MainActivity extends Activity {
     private GeolocationPermissions.Callback geoCallback;
     private String geoOrigin;
     private ValueCallback<Uri[]> fileCallback;
+    private boolean oauthFlowActive;
+    private boolean oauthCallbackReceived;
+    private String pendingOAuthCallback;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -72,6 +79,8 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         s.setGeolocationEnabled(true);
@@ -83,15 +92,20 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri uri = request.getUrl();
-                String scheme = uri.getScheme();
-                if ("http".equals(scheme) || "https".equals(scheme)) return false;
-                openExternal(uri);
-                return true;
+                return routeNavigation(request.getUrl());
             }
 
             @Override
-            public void onPageFinished(WebView view, String url) { hideSplash(); }
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return routeNavigation(Uri.parse(url));
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                hideSplash();
+                dispatchOAuthCallback();
+            }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -101,6 +115,30 @@ public class MainActivity extends Activity {
                     topBar.setVisibility(progress < 100 ? View.VISIBLE : View.GONE);
                 }
                 if (progress >= 80) hideSplash();
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                WebView popup = new WebView(MainActivity.this);
+                WebSettings popupSettings = popup.getSettings();
+                popupSettings.setJavaScriptEnabled(true);
+                popupSettings.setDomStorageEnabled(true);
+                popup.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView popupView, WebResourceRequest request) {
+                        return routePopup(popupView, request.getUrl());
+                    }
+
+                    @Override
+                    @SuppressWarnings("deprecation")
+                    public boolean shouldOverrideUrlLoading(WebView popupView, String url) {
+                        return routePopup(popupView, Uri.parse(url));
+                    }
+                });
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(popup);
+                resultMsg.sendToTarget();
+                return true;
             }
 
             @Override
@@ -128,14 +166,106 @@ public class MainActivity extends Activity {
         web.setDownloadListener((url, userAgent, disposition, mime, length) -> openExternal(Uri.parse(url)));
 
         if (state != null) web.restoreState(state); else web.loadUrl(START_URL);
+        handleOAuthCallback(getIntent());
         handler.postDelayed(this::hideSplash, 10000);
     }
 
-    private void openExternal(Uri uri) {
-        try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Exception ignored) { }
+    private boolean routeNavigation(Uri uri) {
+        if (isGoogleOAuth(uri)) {
+            openGoogleOAuth(uri);
+            return true;
+        }
+        String scheme = uri.getScheme();
+        if ("http".equals(scheme) || "https".equals(scheme)) return false;
+        openExternal(uri);
+        return true;
+    }
+
+    private boolean routePopup(WebView popup, Uri uri) {
+        if (isGoogleOAuth(uri)) {
+            openGoogleOAuth(uri);
+        } else if ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) {
+            web.loadUrl(uri.toString());
+        } else {
+            openExternal(uri);
+        }
+        popup.destroy();
+        return true;
+    }
+
+    private boolean isGoogleOAuth(Uri uri) {
+        if (!"https".equals(uri.getScheme())) return false;
+        String host = uri.getHost();
+        if ("accounts.google.com".equalsIgnoreCase(host)) return true;
+        return "oauth2.googleapis.com".equalsIgnoreCase(host) && "/authorize".equals(uri.getPath());
+    }
+
+    private void openGoogleOAuth(Uri uri) {
+        oauthFlowActive = true;
+        oauthCallbackReceived = false;
+        try {
+            new CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, uri);
+        } catch (Exception customTabError) {
+            if (!openExternal(uri)) {
+                oauthFlowActive = false;
+                Toast.makeText(this, "No browser app is available for Google sign-in.", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private boolean openExternal(Uri uri) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            return true;
+        } catch (Exception ignored) {
+            Toast.makeText(this, "No app is available to open this link.", Toast.LENGTH_LONG).show();
+            return false;
+        }
+    }
+
+    private boolean isOAuthCallback(Uri uri) {
+        return uri != null && OAUTH_SCHEME.equals(uri.getScheme())
+                && "oauth".equals(uri.getHost()) && "/callback".equals(uri.getPath());
+    }
+
+    private void handleOAuthCallback(Intent intent) {
+        Uri callback = intent == null ? null : intent.getData();
+        if (!isOAuthCallback(callback)) return;
+        oauthCallbackReceived = true;
+        pendingOAuthCallback = callback.toString();
+        if (callback.getQueryParameter("error") != null) {
+            Toast.makeText(this, "Google sign-in returned an error. Check the website's auth redirect settings.", Toast.LENGTH_LONG).show();
+        }
+        dispatchOAuthCallback();
+    }
+
+    private void dispatchOAuthCallback() {
+        if (web == null || pendingOAuthCallback == null || web.getProgress() < 80) return;
+        String callback = JSONObject.quote(pendingOAuthCallback);
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('webkart-oauth-callback',{detail:{url:" + callback + "}}));", null);
+        pendingOAuthCallback = null;
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleOAuthCallback(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (oauthFlowActive) {
+            oauthFlowActive = false;
+            if (!oauthCallbackReceived) {
+                Toast.makeText(this, "Sign-in ended without an app callback. Check the website's auth redirect setup.", Toast.LENGTH_LONG).show();
+            }
+            oauthCallbackReceived = false;
+        }
+    }
 
     private FrameLayout buildSplash() {
         FrameLayout frame = new FrameLayout(this);
