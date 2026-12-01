@@ -13,6 +13,7 @@ for key in ("primaryColor", "splashBg"):
     if not hexcolor.fullmatch(cfg[key]):
         sys.exit("bad color")
 loader = cfg["loaderStyle"] if cfg["loaderStyle"] in ("spinner", "bar", "dots") else "spinner"
+oauth_scheme = "webkart." + pkg.replace("_", "-")
 
 def write(path, content, mode="w"):
     full = os.path.join(out, path)
@@ -39,7 +40,7 @@ rootProject.name = 'webapp'
 include ':app'
 """)
 write("build.gradle", "plugins { id 'com.android.application' version '8.5.2' apply false }\n")
-write("gradle.properties", "org.gradle.jvmargs=-Xmx3g\nandroid.useAndroidX=false\n")
+write("gradle.properties", "org.gradle.jvmargs=-Xmx3g\nandroid.useAndroidX=true\n")
 write("app/build.gradle", """plugins { id 'com.android.application' }
 android {
     namespace '%(pkg)s'
@@ -70,6 +71,9 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+dependencies {
+    implementation 'androidx.browser:browser:1.8.0'
+}
 """ % {"pkg": pkg})
 
 allowed = re.compile(r"android\.permission\.[A-Z_]+")
@@ -98,15 +102,22 @@ write("app/src/main/AndroidManifest.xml", """<?xml version="1.0" encoding="utf-8
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="%s" android:host="oauth" android:path="/callback" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>
-""" % (perm_xml, features))
+""" % (perm_xml, features, oauth_scheme))
 
 write("app/src/main/res/values/strings.xml", '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">%s</string>\n</resources>\n' % xml_text(cfg["appName"]))
 write("app/src/main/res/values/colors.xml", '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="primary">%s</color>\n    <color name="splash_bg">%s</color>\n</resources>\n' % (cfg["primaryColor"], cfg["splashBg"]))
@@ -134,6 +145,7 @@ java = (java.replace("__PACKAGE__", pkg)
         .replace("__APP_NAME__", json.dumps(cfg["appName"]))
         .replace("__PRIMARY__", cfg["primaryColor"])
         .replace("__SPLASH_BG__", cfg["splashBg"])
+        .replace("__OAUTH_SCHEME__", oauth_scheme)
         .replace("__LOADER__", loader)
         .replace("__SHOW_PROGRESS__", "true" if cfg.get("showProgress") else "false")
         .replace("__HAS_SPLASH__", "true" if has_splash else "false"))
