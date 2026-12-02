@@ -2,6 +2,7 @@ package __PACKAGE__;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -47,6 +48,8 @@ public class MainActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView web;
+    private WebView activePopup;
+    private Dialog activePopupDialog;
     private FrameLayout splash;
     private ProgressBar topBar;
     private long startedAt;
@@ -119,10 +122,13 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                closeActivePopup();
                 WebView popup = new WebView(MainActivity.this);
                 WebSettings popupSettings = popup.getSettings();
                 popupSettings.setJavaScriptEnabled(true);
                 popupSettings.setDomStorageEnabled(true);
+                popupSettings.setSupportMultipleWindows(true);
+                popupSettings.setJavaScriptCanOpenWindowsAutomatically(true);
                 popup.setWebViewClient(new WebViewClient() {
                     @Override
                     public boolean shouldOverrideUrlLoading(WebView popupView, WebResourceRequest request) {
@@ -135,6 +141,26 @@ public class MainActivity extends Activity {
                         return routePopup(popupView, Uri.parse(url));
                     }
                 });
+                Dialog popupDialog = new Dialog(MainActivity.this);
+                popupDialog.setContentView(popup);
+                popupDialog.setCanceledOnTouchOutside(false);
+                popupDialog.setOnDismissListener(ignored -> {
+                    if (activePopup == popup) {
+                        activePopup = null;
+                        activePopupDialog = null;
+                        popup.destroy();
+                    }
+                });
+                popup.setWebChromeClient(new WebChromeClient() {
+                    @Override
+                    public void onCloseWindow(WebView window) {
+                        if (activePopup == popup && activePopupDialog != null) activePopupDialog.dismiss();
+                    }
+                });
+                activePopup = popup;
+                activePopupDialog = popupDialog;
+                popupDialog.show();
+                if (popupDialog.getWindow() != null) popupDialog.getWindow().setLayout(-1, -1);
                 WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
                 transport.setWebView(popup);
                 resultMsg.sendToTarget();
@@ -184,12 +210,11 @@ public class MainActivity extends Activity {
     private boolean routePopup(WebView popup, Uri uri) {
         if (isGoogleOAuth(uri)) {
             openGoogleOAuth(uri);
-        } else if ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) {
-            web.loadUrl(uri.toString());
-        } else {
-            openExternal(uri);
+            return true;
         }
-        popup.destroy();
+        String scheme = uri.getScheme();
+        if ("http".equals(scheme) || "https".equals(scheme)) return false;
+        openExternal(uri);
         return true;
     }
 
@@ -242,8 +267,20 @@ public class MainActivity extends Activity {
     private void dispatchOAuthCallback() {
         if (web == null || pendingOAuthCallback == null || web.getProgress() < 80) return;
         String callback = JSONObject.quote(pendingOAuthCallback);
-        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('webkart-oauth-callback',{detail:{url:" + callback + "}}));", null);
+        String script = "window.dispatchEvent(new CustomEvent('webkart-oauth-callback',{detail:{url:" + callback + "}}));";
         pendingOAuthCallback = null;
+        web.evaluateJavascript(script, null);
+        WebView popup = activePopup;
+        if (popup != null) popup.evaluateJavascript(script, ignored -> closeActivePopup());
+    }
+
+    private void closeActivePopup() {
+        Dialog dialog = activePopupDialog;
+        WebView popup = activePopup;
+        activePopupDialog = null;
+        activePopup = null;
+        if (dialog != null && dialog.isShowing()) dialog.dismiss();
+        if (popup != null) popup.destroy();
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -261,7 +298,7 @@ public class MainActivity extends Activity {
         if (oauthFlowActive) {
             oauthFlowActive = false;
             if (!oauthCallbackReceived) {
-                Toast.makeText(this, "Sign-in ended without an app callback. Check the website's auth redirect setup.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "The app did not receive a sign-in return link. If you finished signing in, this website must be configured to return to the app; otherwise it may ask you to sign in again.", Toast.LENGTH_LONG).show();
             }
             oauthCallbackReceived = false;
         }
