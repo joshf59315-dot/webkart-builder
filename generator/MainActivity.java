@@ -58,8 +58,6 @@ public class MainActivity extends Activity {
     private GeolocationPermissions.Callback geoCallback;
     private String geoOrigin;
     private ValueCallback<Uri[]> fileCallback;
-    private boolean oauthFlowActive;
-    private boolean oauthCallbackReceived;
     private String pendingOAuthCallback;
 
     @Override
@@ -209,7 +207,7 @@ public class MainActivity extends Activity {
 
     private boolean routePopup(WebView popup, Uri uri) {
         if (isGoogleOAuth(uri)) {
-            openGoogleOAuth(uri);
+            if (openGoogleOAuth(uri)) handler.post(this::closeActivePopup);
             return true;
         }
         String scheme = uri.getScheme();
@@ -225,16 +223,14 @@ public class MainActivity extends Activity {
         return "oauth2.googleapis.com".equalsIgnoreCase(host) && "/authorize".equals(uri.getPath());
     }
 
-    private void openGoogleOAuth(Uri uri) {
-        oauthFlowActive = true;
-        oauthCallbackReceived = false;
+    private boolean openGoogleOAuth(Uri uri) {
         try {
             new CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, uri);
+            return true;
         } catch (Exception customTabError) {
-            if (!openExternal(uri)) {
-                oauthFlowActive = false;
-                Toast.makeText(this, "No browser app is available for Google sign-in.", Toast.LENGTH_LONG).show();
-            }
+            if (openExternal(uri)) return true;
+            Toast.makeText(this, "No browser app is available for Google sign-in.", Toast.LENGTH_LONG).show();
+            return false;
         }
     }
 
@@ -256,7 +252,6 @@ public class MainActivity extends Activity {
     private void handleOAuthCallback(Intent intent) {
         Uri callback = intent == null ? null : intent.getData();
         if (!isOAuthCallback(callback)) return;
-        oauthCallbackReceived = true;
         pendingOAuthCallback = callback.toString();
         if (callback.getQueryParameter("error") != null) {
             Toast.makeText(this, "Google sign-in returned an error. Check the website's auth redirect settings.", Toast.LENGTH_LONG).show();
@@ -270,8 +265,6 @@ public class MainActivity extends Activity {
         String script = "window.dispatchEvent(new CustomEvent('webkart-oauth-callback',{detail:{url:" + callback + "}}));";
         pendingOAuthCallback = null;
         web.evaluateJavascript(script, null);
-        WebView popup = activePopup;
-        if (popup != null) popup.evaluateJavascript(script, ignored -> closeActivePopup());
     }
 
     private void closeActivePopup() {
@@ -290,18 +283,6 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleOAuthCallback(intent);
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (oauthFlowActive) {
-            oauthFlowActive = false;
-            if (!oauthCallbackReceived) {
-                Toast.makeText(this, "The app did not receive a sign-in return link. If you finished signing in, this website must be configured to return to the app; otherwise it may ask you to sign in again.", Toast.LENGTH_LONG).show();
-            }
-            oauthCallbackReceived = false;
-        }
     }
 
     private FrameLayout buildSplash() {
